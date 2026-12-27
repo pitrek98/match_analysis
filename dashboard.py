@@ -4,6 +4,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from mplsoccer import Pitch
 from statsbombpy import sb
+from google import genai
 
 # Konfiguracja strony
 st.set_page_config(
@@ -28,6 +29,9 @@ def load_matches(comp_id=43, season_id=106):
 @st.cache_data(show_spinner="Pobieram zdarzenia z meczu...")
 def load_events(match_id):
     return sb.events(match_id=match_id)
+
+def format_time(minute, second):
+    return f"{int(minute):02d}:{int(second):02d}"
 
 # ---------------------------------------------------------
 # 2. PANEL KONTROLNY (SIDEBAR)
@@ -75,7 +79,7 @@ with col2:
     away_color = st.color_picker(f"Kolor: {away_team[:10]}", "#EF4135")
 
 show_arrows = st.sidebar.checkbox("Pokaż kierunek strzałów (strzałki)", value=True)
-xg_scale = st.sidebar.slider("Skala wielkości punktów xG", 300, 1500, 900, step=100)
+XG_SCALE = 900  # stała skala wielkości punktów na mapie strzałów
 
 st.sidebar.divider()
 st.sidebar.subheader("🕸️ Ustawienia Sieci Podań")
@@ -118,12 +122,13 @@ m4.metric("Gole w przedziale", f"{len(shots[shots['shot_outcome'] == 'Goal'])}")
 # ---------------------------------------------------------
 # 4. ZAKŁADKI Z WYKRESAMI
 # ---------------------------------------------------------
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🎯 Mapa Strzałów",
     "📈 Momentum (xG Flow)",
     "🔥 Heatmapa Zawodników",
     "🕸️ Sieć Podań",
-    "📊 Tabela Strzałów"
+    "📊 Tabela Strzałów",
+    "🤖 Briefing AI"
 ])
 
 # --- ZAKŁADKA 1: MAPA STRZAŁÓW ---
@@ -147,10 +152,10 @@ with tab1:
             pitch.arrows(goals['x'], goals['y'], goals['end_x'], goals['end_y'],
                          color='gold', alpha=0.95, width=2.2, headwidth=5, headlength=5, ax=ax)
         pitch.scatter(non_goals['x'], non_goals['y'],
-                      s=non_goals['shot_statsbomb_xg'] * xg_scale + 60,
+                      s=non_goals['shot_statsbomb_xg'] * XG_SCALE + 60,
                       color=color, alpha=0.45, edgecolors='white', linewidth=1, ax=ax)
         pitch.scatter(goals['x'], goals['y'],
-                      s=goals['shot_statsbomb_xg'] * xg_scale + 120,
+                      s=goals['shot_statsbomb_xg'] * XG_SCALE + 120,
                       color=color, edgecolors='gold', linewidth=2.2, marker='*',
                       label=f"{name} (Gole: {len(goals)})", ax=ax)
 
@@ -166,80 +171,72 @@ with tab1:
     ax.legend(loc='lower center', bbox_to_anchor=(0.5, -0.05), ncol=2, frameon=False, labelcolor=text_color)
     st.pyplot(fig)
 
-# --- ZAKŁADKA 2: MOMENTUM / xG FLOW ---
+# --- ZAKŁADKA 2: MOMENTUM / xG FLOW (OBA WYKRESY) ---
 with tab2:
-    st.subheader("Przebieg meczu: Narastające xG (Race Chart)")
-    momentum_mode = st.radio(
-        "Tryb wykresu momentum:",
-        ["Narastające xG (xG Flow)", "Dominacja akcjami (5-minutowe okna)"],
-        horizontal=True
-    )
+    st.subheader("1. Narastające xG (xG Flow)")
+    fig_m, ax_m = plt.subplots(figsize=(12, 5.2))
+    fig_m.set_facecolor(bg_color)
+    ax_m.set_facecolor(p_color)
 
-    if momentum_mode == "Narastające xG (xG Flow)":
-        fig_m, ax_m = plt.subplots(figsize=(12, 5.5))
-        fig_m.set_facecolor(bg_color)
-        ax_m.set_facecolor(p_color)
+    for team, color in [(home_team, home_color), (away_team, away_color)]:
+        t_shots = shots[shots['team'] == team].sort_values(['minute', 'second']).copy()
+        mins = [minute_range[0]] + t_shots['minute'].tolist() + [minute_range[1]]
+        xg_vals = [0] + t_shots['shot_statsbomb_xg'].cumsum().tolist()
+        xg_vals.append(xg_vals[-1])
 
-        for team, color in [(home_team, home_color), (away_team, away_color)]:
-            t_shots = shots[shots['team'] == team].sort_values('minute').copy()
-            # Dodajemy punkt startowy (0, 0) i końcowy (max_min, suma)
-            mins = [minute_range[0]] + t_shots['minute'].tolist() + [minute_range[1]]
-            xg_vals = [0] + t_shots['shot_statsbomb_xg'].cumsum().tolist()
-            xg_vals.append(xg_vals[-1])
+        ax_m.step(mins, xg_vals, where='post', color=color, linewidth=3, label=f"{team} (xG: {xg_vals[-1]:.2f})")
 
-            ax_m.step(mins, xg_vals, where='post', color=color, linewidth=3, label=f"{team} (xG: {xg_vals[-1]:.2f})")
+        t_goals = t_shots[t_shots['shot_outcome'] == 'Goal']
+        if not t_goals.empty:
+            goal_cum_xg = t_shots['shot_statsbomb_xg'].cumsum().loc[t_goals.index]
+            ax_m.scatter(t_goals['minute'], goal_cum_xg, color='gold', edgecolor=color, s=180, zorder=5, linewidth=2)
+            for m, g_xg, player in zip(t_goals['minute'], goal_cum_xg, t_goals['player']):
+                short_name = player.split()[-1]
+                ax_m.annotate(f"⚽ {short_name} ({m}')", (m, g_xg),
+                              textcoords="offset points", xytext=(0, 12), ha='center',
+                              color='white', fontsize=9, fontweight='bold')
 
-            # Zaznaczamy gole na wykresie
-            t_goals = t_shots[t_shots['shot_outcome'] == 'Goal']
-            if not t_goals.empty:
-                goal_cum_xg = t_shots['shot_statsbomb_xg'].cumsum().loc[t_goals.index]
-                ax_m.scatter(t_goals['minute'], goal_cum_xg, color='gold', edgecolor=color, s=180, zorder=5, linewidth=2)
-                for m, g_xg, player in zip(t_goals['minute'], goal_cum_xg, t_goals['player']):
-                    short_name = player.split()[-1]
-                    ax_m.annotate(f"⚽ {short_name} ({m}')", (m, g_xg),
-                                  textcoords="offset points", xytext=(0, 12), ha='center',
-                                  color='white', fontsize=9, fontweight='bold')
+    ax_m.axvline(45, color='white', linestyle='--', alpha=0.35, label="Przerwa (45')")
+    if minute_range[1] > 90:
+        ax_m.axvline(90, color='white', linestyle=':', alpha=0.35, label="Koniec 90'")
 
-        ax_m.axvline(45, color='white', linestyle='--', alpha=0.35, label='Przerwa (45\')')
-        if minute_range[1] > 90:
-            ax_m.axvline(90, color='white', linestyle=':', alpha=0.35, label='Koniec 90\'')
+    ax_m.set_xlabel("Minuta meczu", color=text_color, fontsize=11)
+    ax_m.set_ylabel("Skumulowane xG", color=text_color, fontsize=11)
+    ax_m.set_title("Narastające Expected Goals (xG) z zaznaczonymi golami", color=text_color, fontsize=14, fontweight='bold')
+    ax_m.tick_params(colors=text_color)
+    ax_m.grid(color='white', alpha=0.1)
+    ax_m.legend(facecolor=bg_color, edgecolor='none', labelcolor=text_color)
+    st.pyplot(fig_m)
 
-        ax_m.set_xlabel("Minuta meczu", color=text_color, fontsize=11)
-        ax_m.set_ylabel("Skumulowane xG", color=text_color, fontsize=11)
-        ax_m.set_title("Narastające Expected Goals (xG) z zaznaczonymi golami", color=text_color, fontsize=14, fontweight='bold')
-        ax_m.tick_params(colors=text_color)
-        ax_m.grid(color='white', alpha=0.1)
-        ax_m.legend(facecolor=bg_color, edgecolor='none', labelcolor=text_color)
-        st.pyplot(fig_m)
+    st.divider()
 
-    else:
-        # Dominacja na podstawie liczby akcji (podania, dryblingi, strzały) w oknach 5-minutowych
-        act_events = events[
-            (events['period'] < 5) &
-            (events['minute'] >= minute_range[0]) &
-            (events['minute'] <= minute_range[1]) &
-            (events['type'].isin(['Pass', 'Carry', 'Shot', 'Dribble']))
-        ].copy()
-        act_events['bin'] = (act_events['minute'] // 5) * 5
+    st.subheader("2. Dominacja akcjami (okna 5-minutowe)")
+    act_events = events[
+        (events['period'] < 5) &
+        (events['minute'] >= minute_range[0]) &
+        (events['minute'] <= minute_range[1]) &
+        (events['type'].isin(['Pass', 'Carry', 'Shot', 'Dribble']))
+    ].copy()
+    act_events['bin'] = (act_events['minute'] // 5) * 5
 
-        h_counts = act_events[act_events['team'] == home_team].groupby('bin').size()
-        a_counts = act_events[act_events['team'] == away_team].groupby('bin').size()
-        bins = sorted(list(set(h_counts.index) | set(a_counts.index)))
-        diff = [h_counts.get(b, 0) - a_counts.get(b, 0) for b in bins]
+    h_counts = act_events[act_events['team'] == home_team].groupby('bin').size()
+    a_counts = act_events[act_events['team'] == away_team].groupby('bin').size()
+    bins = sorted(list(set(h_counts.index) | set(a_counts.index)))
+    diff = [h_counts.get(b, 0) - a_counts.get(b, 0) for b in bins]
 
-        fig_d, ax_d = plt.subplots(figsize=(12, 5))
-        fig_d.set_facecolor(bg_color)
-        ax_d.set_facecolor(p_color)
+    fig_d, ax_d = plt.subplots(figsize=(12, 4.8))
+    fig_d.set_facecolor(bg_color)
+    ax_d.set_facecolor(p_color)
 
-        colors = [home_color if val >= 0 else away_color for val in diff]
-        ax_d.bar(bins, diff, width=4.2, color=colors, edgecolor='white', linewidth=0.5, alpha=0.85)
-        ax_d.axhline(0, color='white', linewidth=1.2)
-        ax_d.set_xlabel("Minuta meczu (okna 5-minutowe)", color=text_color)
-        ax_d.set_ylabel(f"Przewaga akcji ({home_team} + / {away_team} -)", color=text_color)
-        ax_d.set_title("Momentum meczu: Przewaga liczby akcji w oknach 5-minutowych", color=text_color, fontsize=14, fontweight='bold')
-        ax_d.tick_params(colors=text_color)
-        ax_d.grid(color='white', alpha=0.1, axis='y')
-        st.pyplot(fig_d)
+    colors = [home_color if val >= 0 else away_color for val in diff]
+    ax_d.bar(bins, diff, width=4.2, color=colors, edgecolor='white', linewidth=0.5, alpha=0.85)
+    ax_d.axhline(0, color='white', linewidth=1.2)
+    ax_d.set_xlabel("Minuta meczu (okna 5-minutowe)", color=text_color)
+    ax_d.set_ylabel(f"Przewaga akcji ({home_team} + / {away_team} -)", color=text_color)
+    ax_d.set_title("Momentum meczu: Przewaga liczby akcji w oknach 5-minutowych", color=text_color, fontsize=14, fontweight='bold')
+    ax_d.tick_params(colors=text_color)
+    ax_d.grid(color='white', alpha=0.1, axis='y')
+    st.pyplot(fig_d)
 
 # --- ZAKŁADKA 3: HEATMAPA ZAWODNIKÓW ---
 with tab3:
@@ -257,10 +254,6 @@ with tab3:
             "Akcje obronne (Pressure, Duel, Interception, Ball Recovery)"
         ])
 
-    hm_cmap = st.select_slider("Paleta kolorów heatmapy", options=["hot", "inferno", "magma", "viridis", "Blues", "Reds"], value="inferno")
-    hm_levels = st.slider("Wygładzenie / liczba warstw (levels)", 10, 100, 50, step=10)
-
-    # Filtrowanie zdarzeń do heatmapy
     hm_events = events[
         (events['team'] == hm_team) &
         (events['period'] < 5) &
@@ -291,10 +284,9 @@ with tab3:
 
         pitch_hm.kdeplot(
             hm_events['x'], hm_events['y'], ax=ax_hm,
-            fill=True, levels=hm_levels, thresh=0.05,
-            cut=4, cmap=hm_cmap, alpha=0.75
+            fill=True, levels=50, thresh=0.05,
+            cut=4, cmap="inferno", alpha=0.75
         )
-        # Delikatne kropki dokładnych miejsc akcji
         pitch_hm.scatter(hm_events['x'], hm_events['y'], s=12, color='white', alpha=0.25, zorder=3, ax=ax_hm)
 
         ax_hm.set_title(
@@ -363,10 +355,148 @@ with tab4:
         )
         st.pyplot(fig2)
 
-# --- ZAKŁADKA 5: TABELA ---
+# --- ZAKŁADKA 5: TABELA STRZAŁÓW ---
 with tab5:
     st.subheader("Szczegóły strzałów w wybranym przedziale")
-    cols = ['minute', 'second', 'team', 'player', 'shot_statsbomb_xg', 'shot_outcome', 'shot_type']
-    display_df = shots[cols].sort_values(by='shot_statsbomb_xg', ascending=False).copy()
+    display_df = shots.sort_values(by='shot_statsbomb_xg', ascending=False).copy()
+    display_df['czas'] = display_df.apply(lambda r: format_time(r['minute'], r['second']), axis=1)
     display_df['shot_statsbomb_xg'] = display_df['shot_statsbomb_xg'].round(3)
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+    cols = ['czas', 'team', 'player', 'shot_statsbomb_xg', 'shot_outcome', 'shot_type']
+    st.dataframe(display_df[cols], use_container_width=True, hide_index=True)
+
+# --- ZAKŁADKA 6: BRIEFING AI ---
+with tab6:
+    st.subheader("🤖 Automatyczna analiza statystyczna")
+    st.markdown(
+        f"Zakres danych: **{minute_range[0]}' – {minute_range[1]}'** "
+        f"(wykluczone karne: **{'Tak' if exclude_penalties else 'Nie'}**, tylko z gry: **{'Tak' if only_open_play else 'Nie'}**)."
+    )
+
+    def build_rich_match_summary(events_df, shots_df, h_team, a_team, m_range):
+        min_start, min_end = m_range
+        period_ev = events_df[
+            (events_df['period'] < 5) &
+            (events_df['minute'] >= min_start) &
+            (events_df['minute'] <= min_end)
+        ].copy()
+
+        lines = [
+            f"Mecz: {h_team} vs {a_team}",
+            f"Analizowany przedział: {min_start}' - {min_end}'",
+            ""
+        ]
+
+        for team in [h_team, a_team]:
+            t_ev = period_ev[period_ev['team'] == team]
+            t_shots = shots_df[shots_df['team'] == team]
+
+            # Strzały i xG z podziałem na typ i wynik
+            total_shots = len(t_shots)
+            total_xg = t_shots['shot_statsbomb_xg'].sum() if total_shots > 0 else 0.0
+            avg_xg = (total_xg / total_shots) if total_shots > 0 else 0.0
+            xg_non_pen = t_shots[t_shots['shot_type'] != 'Penalty']['shot_statsbomb_xg'].sum() if total_shots > 0 else 0.0
+
+            goals = t_shots[t_shots['shot_outcome'] == 'Goal']
+            on_target = t_shots[t_shots['shot_outcome'].isin(['Goal', 'Saved'])]
+            blocked = t_shots[t_shots['shot_outcome'] == 'Blocked']
+            in_box = t_shots[t_shots['x'] >= 102] if total_shots > 0 else pd.DataFrame()
+            out_box = t_shots[t_shots['x'] < 102] if total_shots > 0 else pd.DataFrame()
+
+            shot_types_str = ", ".join(
+                [f"{k}: {v}" for k, v in t_shots['shot_type'].value_counts().items()]
+            ) if total_shots > 0 else "brak"
+
+            # Podania i strefy ataku (na podstawie współrzędnej y na boisku StatsBomb 0-80)
+            t_passes = t_ev[t_ev['type'] == 'Pass'].copy()
+            t_acc_passes = t_passes[t_passes['pass_outcome'].isna()]
+            acc_pct = (len(t_acc_passes) / len(t_passes) * 100) if len(t_passes) > 0 else 0.0
+            final_third_passes = 0
+            left_pct = mid_pct = right_pct = 0.0
+            if not t_passes.empty:
+                t_passes['px'] = t_passes['location'].apply(lambda l: l[0] if isinstance(l, list) else np.nan)
+                t_passes['py'] = t_passes['location'].apply(lambda l: l[1] if isinstance(l, list) else np.nan)
+                final_third_passes = int((t_passes['px'] >= 80).sum())
+                valid_y = t_passes['py'].dropna()
+                if len(valid_y) > 0:
+                    left_pct = (valid_y < 26.7).mean() * 100
+                    mid_pct = ((valid_y >= 26.7) & (valid_y <= 53.3)).mean() * 100
+                    right_pct = (valid_y > 53.3).mean() * 100
+
+            # Akcje obronne, fizyczne i dyscyplinarne
+            pressures = int((t_ev['type'] == 'Pressure').sum())
+            interceptions = int((t_ev['type'] == 'Interception').sum())
+            recoveries = int((t_ev['type'] == 'Ball Recovery').sum())
+            duels = int((t_ev['type'] == 'Duel').sum())
+            dribbles = t_ev[t_ev['type'] == 'Dribble']
+            dribbles_won = int((dribbles['dribble_outcome'] == 'Complete').sum()) if ('dribble_outcome' in dribbles.columns and not dribbles.empty) else 0
+            fouls = int((t_ev['type'] == 'Foul Committed').sum())
+
+            # Najaktywniejszy zawodnik (podania + strzały + dryblingi + odbiory)
+            top_players = t_ev[t_ev['player'].notna()]['player'].value_counts().head(3)
+            top_players_str = ", ".join([f"{name} ({cnt})" for name, cnt in top_players.items()]) if not top_players.empty else "brak"
+
+            # Lista wszystkich strzałów powyżej 0.15 xG lub goli
+            key_shots = t_shots[
+                (t_shots['shot_statsbomb_xg'] >= 0.15) | (t_shots['shot_outcome'] == 'Goal')
+            ].sort_values(['minute', 'second'])
+            key_shots_list = [
+                f"{format_time(r['minute'], r['second'])} {r['player']} | typ: {r['shot_type']} | xG: {r['shot_statsbomb_xg']:.2f} | wynik: {r['shot_outcome']}"
+                for _, r in key_shots.iterrows()
+            ]
+            key_shots_str = "\n  * " + "\n  * ".join(key_shots_list) if key_shots_list else " brak"
+
+            lines.extend([
+                f"=== {team} ===",
+                f"- Strzały: {total_shots} (celne: {len(on_target)}, gole: {len(goals)}, zablokowane: {len(blocked)})",
+                f"- Miejsce strzałów: z pola karnego {len(in_box)}, spoza pola karnego {len(out_box)}",
+                f"- Typy strzałów: {shot_types_str}",
+                f"- xG: {total_xg:.2f} (bez karnych: {xg_non_pen:.2f}, średnie xG/strzał: {avg_xg:.2f})",
+                f"- Podania: {len(t_passes)} (celność: {acc_pct:.1f}%, podania w ostatniej tercji: {final_third_passes})",
+                f"- Strefy podań (szerokość): lewa {left_pct:.0f}% / środek {mid_pct:.0f}% / prawa {right_pct:.0f}%",
+                f"- Presja i obrona: pressing {pressures}, przechwyty {interceptions}, odzyski piłki {recoveries}, pojedynki {duels}, faule {fouls}",
+                f"- Dryblingi udane: {dribbles_won} / {len(dribbles)}",
+                f"- Najaktywniejsi zawodnicy (liczba zdarzeń): {top_players_str}",
+                f"- Kluczowe strzały (gole lub xG >= 0.15):{key_shots_str}",
+                ""
+            ])
+
+        return "\n".join(lines)
+
+    raw_stats_text = build_rich_match_summary(events, shots, home_team, away_team, minute_range)
+
+    with st.expander("🔍 Podgląd surowych statystyk przekazywanych do AI"):
+        st.code(raw_stats_text)
+
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    if not api_key:
+        api_key = st.text_input("Wklej swój klucz Gemini API (lub zapisz go w .streamlit/secrets.toml):", type="password")
+
+    if st.button("✨ Generuj wnioski AI", type="primary"):
+        if not api_key:
+            st.warning("Najpierw podaj klucz API, aby wygenerować podsumowanie.")
+        else:
+            with st.spinner("Analizuję dane..."):
+                try:
+                    client = genai.Client(api_key=api_key)
+
+                    prompt = f"""
+Na podstawie wyłącznie poniższych statystyk meczowych sporządź neutralną, rzeczową analizę taktyczną w języku polskim.
+Nie wymyślaj faktów, których nie ma w danych.
+
+Wymagania dotyczące wniosków:
+- Unikaj oczywistych stwierdzeń (nie powtarzaj wyłącznie wyniku ani tego, kto miał więcej goli).
+- Wskaż konkretne dysproporcje: jakość sytuacji (średnie xG na strzał, różnica między xG z gry a karnymi), lokalizację zagrożenia (pole karne vs spoza), kierunki budowania akcji (strony boiska) oraz efektywność pressingu i gry bez piłki.
+- Wypunktuj 4–5 najbardziej merytorycznych obserwacji opartych na liczbach.
+
+Dane:
+{raw_stats_text}
+"""
+                    response = client.models.generate_content(
+                        model="gemini-3.5-flash-lite",
+                        contents=prompt
+                    )
+                    st.success("Analiza gotowa.")
+                    st.markdown(response.text)
+
+                except Exception as e:
+                    st.error(f"Wystąpił błąd podczas łączenia z AI: {e}")
