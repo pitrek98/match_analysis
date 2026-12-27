@@ -104,35 +104,30 @@ def get_scorers_html(events_df, team_name):
 home_scorers_html = get_scorers_html(events, home_team)
 away_scorers_html = get_scorers_html(events, away_team)
 
-st.markdown(
-    f"""
-    <div style="padding: 18px 24px 12px 24px; border-radius: 10px; background-color: #161B22; border: 1px solid #2A2E37; margin-bottom: 14px;">
-        <div style="text-align: center; color: #9BA3AF; font-size: 13px; margin-bottom: 10px;">
-            {selected_comp} &nbsp;|&nbsp; {match_row['match_date']} &nbsp;|&nbsp; Selected range: {minute_range[0]}' - {minute_range[1]}'
-        </div>
-        <div style="display: flex; justify-content: center; align-items: flex-start; gap: 36px;">
-            <div style="flex: 1; text-align: right;">
-                <div style="font-size: 26px; font-weight: 600; color: {home_color}; line-height: 1.2;">{home_team}</div>
-                <div style="font-size: 13px; color: #CBD5E1; margin-top: 6px; line-height: 1.5;">
-                    {home_scorers_html}
-                </div>
-            </div>
-            <div style="text-align: center; min-width: 140px;">
-                <div style="font-size: 52px; font-weight: 800; color: #FAFAFA; line-height: 1.0; letter-spacing: 2px;">
-                    {match_row['home_score']} - {match_row['away_score']}
-                </div>
-            </div>
-            <div style="flex: 1; text-align: left;">
-                <div style="font-size: 26px; font-weight: 600; color: {away_color}; line-height: 1.2;">{away_team}</div>
-                <div style="font-size: 13px; color: #CBD5E1; margin-top: 6px; line-height: 1.5;">
-                    {away_scorers_html}
-                </div>
-            </div>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True
+header_html = (
+    f'<div style="padding: 18px 24px 12px 24px; border-radius: 10px; background-color: #161B22; border: 1px solid #2A2E37; margin-bottom: 14px;">'
+    f'<div style="text-align: center; color: #9BA3AF; font-size: 13px; margin-bottom: 10px;">'
+    f'{selected_comp} &nbsp;|&nbsp; {match_row["match_date"]} &nbsp;|&nbsp; Selected range: {minute_range[0]}\' - {minute_range[1]}\''
+    f'</div>'
+    f'<div style="display: flex; justify-content: center; align-items: flex-start; gap: 36px;">'
+    f'<div style="flex: 1; text-align: right;">'
+    f'<div style="font-size: 26px; font-weight: 600; color: {home_color}; line-height: 1.2;">{home_team}</div>'
+    f'<div style="font-size: 13px; color: #CBD5E1; margin-top: 6px; line-height: 1.5;">{home_scorers_html}</div>'
+    f'</div>'
+    f'<div style="text-align: center; min-width: 140px;">'
+    f'<div style="font-size: 52px; font-weight: 800; color: #FAFAFA; line-height: 1.0; letter-spacing: 2px;">'
+    f'{match_row["home_score"]} - {match_row["away_score"]}'
+    f'</div>'
+    f'</div>'
+    f'<div style="flex: 1; text-align: left;">'
+    f'<div style="font-size: 26px; font-weight: 600; color: {away_color}; line-height: 1.2;">{away_team}</div>'
+    f'<div style="font-size: 13px; color: #CBD5E1; margin-top: 6px; line-height: 1.5;">{away_scorers_html}</div>'
+    f'</div>'
+    f'</div>'
+    f'</div>'
 )
+
+st.markdown(header_html, unsafe_allow_html=True)
 period_events = events[
     (events['period'] < 5) &
     (events['minute'] >= minute_range[0]) &
