@@ -70,21 +70,76 @@ with col1:
 with col2:
     away_color = st.color_picker(f"Color: {away_team[:10]}", "#EF4135")
 
-show_arrows = st.sidebar.checkbox("Show shot direction arrows", value=True)
 XG_SCALE = 900
 
 # ---------------------------------------------------------
 # 3. HEADER AND KPIs
 # ---------------------------------------------------------
-st.title(f"{home_team} {match_row['home_score']} - {match_row['away_score']} {away_team}")
-st.caption(f"Competition: {selected_comp} | Date: {match_row['match_date']} | Selected range: {minute_range[0]}' - {minute_range[1]}'")
+# Extract all goals (excluding penalty shootout: period < 5) for the scoreboard header
+def get_scorers_html(events_df, team_name):
+    all_goals = events_df[
+        (events_df['period'] < 5) &
+        (
+            ((events_df['type'] == 'Shot') & (events_df['shot_outcome'] == 'Goal') & (events_df['team'] == team_name)) |
+            ((events_df['type'] == 'Own Goal For') & (events_df['team'] == team_name))
+        )
+    ].sort_values(['minute', 'second'])
 
-shots = events[
-    (events['type'] == 'Shot') &
+    if all_goals.empty:
+        return ""
+
+    items = []
+    for _, row in all_goals.iterrows():
+        player_name = row['player'] if pd.notna(row.get('player')) else "Unknown"
+        short_name = player_name.split()[-1]
+        minute = int(row['minute'])
+        tag = ""
+        if row['type'] == 'Own Goal For':
+            tag = " (OG)"
+        elif row.get('shot_type') == 'Penalty':
+            tag = " (P)"
+        items.append(f"<div>{short_name} {minute}'{tag}</div>")
+    return "".join(items)
+
+home_scorers_html = get_scorers_html(events, home_team)
+away_scorers_html = get_scorers_html(events, away_team)
+
+st.markdown(
+    f"""
+    <div style="padding: 18px 24px 12px 24px; border-radius: 10px; background-color: #161B22; border: 1px solid #2A2E37; margin-bottom: 14px;">
+        <div style="text-align: center; color: #9BA3AF; font-size: 13px; margin-bottom: 10px;">
+            {selected_comp} &nbsp;|&nbsp; {match_row['match_date']} &nbsp;|&nbsp; Selected range: {minute_range[0]}' - {minute_range[1]}'
+        </div>
+        <div style="display: flex; justify-content: center; align-items: flex-start; gap: 36px;">
+            <div style="flex: 1; text-align: right;">
+                <div style="font-size: 26px; font-weight: 600; color: {home_color}; line-height: 1.2;">{home_team}</div>
+                <div style="font-size: 13px; color: #CBD5E1; margin-top: 6px; line-height: 1.5;">
+                    {home_scorers_html}
+                </div>
+            </div>
+            <div style="text-align: center; min-width: 140px;">
+                <div style="font-size: 52px; font-weight: 800; color: #FAFAFA; line-height: 1.0; letter-spacing: 2px;">
+                    {match_row['home_score']} - {match_row['away_score']}
+                </div>
+            </div>
+            <div style="flex: 1; text-align: left;">
+                <div style="font-size: 26px; font-weight: 600; color: {away_color}; line-height: 1.2;">{away_team}</div>
+                <div style="font-size: 13px; color: #CBD5E1; margin-top: 6px; line-height: 1.5;">
+                    {away_scorers_html}
+                </div>
+            </div>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True
+)
+period_events = events[
     (events['period'] < 5) &
     (events['minute'] >= minute_range[0]) &
     (events['minute'] <= minute_range[1])
 ].copy()
+
+shots = period_events[period_events['type'] == 'Shot'].copy()
 
 if exclude_penalties:
     shots = shots[shots['shot_type'] != 'Penalty']
@@ -108,7 +163,8 @@ m4.metric("Goals in range", f"{len(shots[shots['shot_outcome'] == 'Goal'])}")
 # ---------------------------------------------------------
 # 4. VISUALIZATION TABS
 # ---------------------------------------------------------
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab0, tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+    "Match Stats",
     "Shot Map",
     "Momentum (xG Flow)",
     "Player Heatmap",
@@ -117,8 +173,180 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "AI Briefing"
 ])
 
+# --- TAB 0: MATCH STATS (DEFAULT TV-STYLE VIEW) ---
+with tab0:
+    st.subheader("Full Match Statistics")
+
+    def compute_team_stats(ev_df, sh_df, team_name):
+        t_ev = ev_df[ev_df['team'] == team_name]
+        t_sh = sh_df[sh_df['team'] == team_name]
+
+        # Shots & xG
+        total_shots = len(t_sh)
+        on_target = len(t_sh[t_sh['shot_outcome'].isin(['Goal', 'Saved'])])
+        off_target = len(t_sh[t_sh['shot_outcome'].isin(['Off T', 'Wayward', 'Post'])])
+        blocked = len(t_sh[t_sh['shot_outcome'] == 'Blocked'])
+        woodwork = len(t_sh[t_sh['shot_outcome'] == 'Post'])
+        in_box = len(t_sh[t_sh['x'] >= 102]) if total_shots > 0 else 0
+        out_box = len(t_sh[t_sh['x'] < 102]) if total_shots > 0 else 0
+        xg = float(t_sh['shot_statsbomb_xg'].sum()) if total_shots > 0 else 0.0
+        np_xg = float(t_sh[t_sh['shot_type'] != 'Penalty']['shot_statsbomb_xg'].sum()) if total_shots > 0 else 0.0
+        avg_xg = (xg / total_shots) if total_shots > 0 else 0.0
+
+        # Passing & Attack
+        passes = t_ev[t_ev['type'] == 'Pass'].copy()
+        total_passes = len(passes)
+        acc_passes = int(passes['pass_outcome'].isna().sum()) if total_passes > 0 else 0
+        pass_acc = (acc_passes / total_passes * 100) if total_passes > 0 else 0.0
+
+        final_third = 0
+        if total_passes > 0:
+            px = passes['location'].apply(lambda l: l[0] if isinstance(l, list) else np.nan)
+            final_third = int((px >= 80).sum())
+
+        crosses = int(passes['pass_cross'].notna().sum()) if ('pass_cross' in passes.columns and total_passes > 0) else 0
+        corners = int((passes['pass_type'] == 'Corner').sum()) if ('pass_type' in passes.columns and total_passes > 0) else 0
+        offsides = int((t_ev['type'] == 'Offside').sum())
+        dribbles = t_ev[t_ev['type'] == 'Dribble']
+        dribbles_won = int((dribbles['dribble_outcome'] == 'Complete').sum()) if ('dribble_outcome' in dribbles.columns and not dribbles.empty) else 0
+
+        # Defense & Discipline
+        pressures = int((t_ev['type'] == 'Pressure').sum())
+        interceptions = int((t_ev['type'] == 'Interception').sum())
+        recoveries = int((t_ev['type'] == 'Ball Recovery').sum())
+        duels = int((t_ev['type'] == 'Duel').sum())
+        tackles = int((t_ev['duel_type'] == 'Tackle').sum()) if 'duel_type' in t_ev.columns else 0
+        clearances = int((t_ev['type'] == 'Clearance').sum())
+        fouls = int((t_ev['type'] == 'Foul Committed').sum())
+
+        yellows = 0
+        reds = 0
+        if 'foul_committed_card' in t_ev.columns:
+            yellows += int(t_ev['foul_committed_card'].isin(['Yellow Card', 'Second Yellow']).sum())
+            reds += int(t_ev['foul_committed_card'].isin(['Red Card', 'Second Yellow']).sum())
+        if 'bad_behaviour_card' in t_ev.columns:
+            yellows += int(t_ev['bad_behaviour_card'].isin(['Yellow Card', 'Second Yellow']).sum())
+            reds += int(t_ev['bad_behaviour_card'].isin(['Red Card', 'Second Yellow']).sum())
+
+        # Saves
+        gk_saves = int((t_ev['type'] == 'Goal Keeper').sum()) if 'goalkeeper_outcome' not in t_ev.columns else int(
+            t_ev[(t_ev['type'] == 'Goal Keeper') & (t_ev['goalkeeper_type'].isin(['Shot Saved', 'Shot Saved to Post', 'Save']))].shape[0]
+        )
+
+        return {
+            "total_shots": total_shots,
+            "on_target": on_target,
+            "off_target": off_target,
+            "blocked": blocked,
+            "woodwork": woodwork,
+            "in_box": in_box,
+            "out_box": out_box,
+            "xg": xg,
+            "np_xg": np_xg,
+            "avg_xg": avg_xg,
+            "total_passes": total_passes,
+            "acc_passes": acc_passes,
+            "pass_acc": pass_acc,
+            "final_third": final_third,
+            "crosses": crosses,
+            "corners": corners,
+            "offsides": offsides,
+            "dribbles_won": dribbles_won,
+            "pressures": pressures,
+            "interceptions": interceptions,
+            "recoveries": recoveries,
+            "duels": duels,
+            "tackles": tackles,
+            "clearances": clearances,
+            "fouls": fouls,
+            "yellows": yellows,
+            "reds": reds,
+            "gk_saves": gk_saves,
+        }
+
+    h_stats = compute_team_stats(period_events, shots, home_team)
+    a_stats = compute_team_stats(period_events, shots, away_team)
+
+    total_p = h_stats["total_passes"] + a_stats["total_passes"]
+    h_poss = round((h_stats["total_passes"] / total_p) * 100) if total_p > 0 else 50
+    a_poss = 100 - h_poss if total_p > 0 else 50
+
+    def render_stat_row(label, h_val, a_val, h_fmt=None, a_fmt=None):
+        h_text = h_fmt if h_fmt is not None else str(h_val)
+        a_text = a_fmt if a_fmt is not None else str(a_val)
+        total = float(h_val) + float(a_val)
+        h_pct = (float(h_val) / total * 100) if total > 0 else 50.0
+        a_pct = 100.0 - h_pct if total > 0 else 50.0
+
+        st.markdown(
+            f"""
+            <div style="margin-bottom: 14px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; font-size: 16px; margin-bottom: 4px;">
+                    <span style="font-weight: 700; width: 20%; text-align: left;">{h_text}</span>
+                    <span style="color: #B0B7C3; width: 60%; text-align: center; font-size: 14px;">{label}</span>
+                    <span style="font-weight: 700; width: 20%; text-align: right;">{a_text}</span>
+                </div>
+                <div style="display: flex; height: 7px; border-radius: 4px; overflow: hidden; background-color: #2A2E37;">
+                    <div style="width: {h_pct:.1f}%; background-color: {home_color};"></div>
+                    <div style="width: {a_pct:.1f}%; background-color: {away_color};"></div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+    hdr_l, hdr_c, hdr_r = st.columns([1, 2, 1])
+    with hdr_l:
+        st.markdown(f"<h3 style='color: {home_color}; margin-bottom: 0;'>{home_team}</h3>", unsafe_allow_html=True)
+    with hdr_r:
+        st.markdown(f"<h3 style='color: {away_color}; text-align: right; margin-bottom: 0;'>{away_team}</h3>", unsafe_allow_html=True)
+
+    st.divider()
+
+    st.markdown("#### Overview")
+    render_stat_row("Ball possession (est. by pass share)", h_poss, a_poss, f"{h_poss}%", f"{a_poss}%")
+    render_stat_row("Expected goals (xG)", h_stats["xg"], a_stats["xg"], f"{h_stats['xg']:.2f}", f"{a_stats['xg']:.2f}")
+    render_stat_row("Non-penalty xG (npxG)", h_stats["np_xg"], a_stats["np_xg"], f"{h_stats['np_xg']:.2f}", f"{a_stats['np_xg']:.2f}")
+    render_stat_row("Average xG per shot", h_stats["avg_xg"], a_stats["avg_xg"], f"{h_stats['avg_xg']:.2f}", f"{a_stats['avg_xg']:.2f}")
+
+    st.divider()
+    st.markdown("#### Shooting")
+    render_stat_row("Total shots", h_stats["total_shots"], a_stats["total_shots"])
+    render_stat_row("Shots on target", h_stats["on_target"], a_stats["on_target"])
+    render_stat_row("Shots off target", h_stats["off_target"], a_stats["off_target"])
+    render_stat_row("Blocked shots", h_stats["blocked"], a_stats["blocked"])
+    render_stat_row("Hit woodwork", h_stats["woodwork"], a_stats["woodwork"])
+    render_stat_row("Shots inside the box", h_stats["in_box"], a_stats["in_box"])
+    render_stat_row("Shots outside the box", h_stats["out_box"], a_stats["out_box"])
+    render_stat_row("Goalkeeper saves", h_stats["gk_saves"], a_stats["gk_saves"])
+
+    st.divider()
+    st.markdown("#### Passing and Attack")
+    render_stat_row("Total passes", h_stats["total_passes"], a_stats["total_passes"])
+    render_stat_row("Accurate passes", h_stats["acc_passes"], a_stats["acc_passes"])
+    render_stat_row("Pass accuracy", h_stats["pass_acc"], a_stats["pass_acc"], f"{h_stats['pass_acc']:.1f}%", f"{a_stats['pass_acc']:.1f}%")
+    render_stat_row("Final-third passes", h_stats["final_third"], a_stats["final_third"])
+    render_stat_row("Crosses", h_stats["crosses"], a_stats["crosses"])
+    render_stat_row("Corners", h_stats["corners"], a_stats["corners"])
+    render_stat_row("Successful dribbles", h_stats["dribbles_won"], a_stats["dribbles_won"])
+    render_stat_row("Offsides", h_stats["offsides"], a_stats["offsides"])
+
+    st.divider()
+    st.markdown("#### Defense and Discipline")
+    render_stat_row("Pressures", h_stats["pressures"], a_stats["pressures"])
+    render_stat_row("Tackles", h_stats["tackles"], a_stats["tackles"])
+    render_stat_row("Interceptions", h_stats["interceptions"], a_stats["interceptions"])
+    render_stat_row("Ball recoveries", h_stats["recoveries"], a_stats["recoveries"])
+    render_stat_row("Clearances", h_stats["clearances"], a_stats["clearances"])
+    render_stat_row("Duels", h_stats["duels"], a_stats["duels"])
+    render_stat_row("Fouls committed", h_stats["fouls"], a_stats["fouls"])
+    render_stat_row("Yellow cards", h_stats["yellows"], a_stats["yellows"])
+    render_stat_row("Red cards", h_stats["reds"], a_stats["reds"])
+
 # --- TAB 1: SHOT MAP ---
 with tab1:
+    show_arrows = st.checkbox("Show shot direction arrows", value=True, key="sm_show_arrows")
+
     away_plot = away_shots.copy()
     away_plot['x'] = 120 - away_plot['x']
     away_plot['y'] = 80 - away_plot['y']
@@ -290,7 +518,7 @@ with tab4:
     with pn2:
         min_passes = st.slider("Min. passes between pair", 1, 15, 3, key="pn_min_passes")
     with pn3:
-        st.write("")  # Vertical alignment spacer
+        st.write("")
         stop_at_sub = st.checkbox("Up to first substitution only", value=True, key="pn_stop_sub")
 
     subs = events[(events['team'] == pass_team) & (events['type'] == 'Substitution')]
@@ -423,6 +651,17 @@ with tab6:
             dribbles = t_ev[t_ev['type'] == 'Dribble']
             dribbles_won = int((dribbles['dribble_outcome'] == 'Complete').sum()) if ('dribble_outcome' in dribbles.columns and not dribbles.empty) else 0
             fouls = int((t_ev['type'] == 'Foul Committed').sum())
+            # Red cards extraction (direct Red Card and Second Yellow)
+            red_cards_list = []
+            for card_col in ['foul_committed_card', 'bad_behaviour_card']:
+                if card_col in t_ev.columns:
+                    rc_events = t_ev[t_ev[card_col].isin(['Red Card', 'Second Yellow'])].sort_values(['minute', 'second'])
+                    for _, r in rc_events.iterrows():
+                        player_name = r['player'] if pd.notna(r.get('player')) else "Unknown player"
+                        red_cards_list.append(
+                            f"{format_time(r['minute'], r['second'])} {player_name} ({r[card_col]})"
+                        )
+            red_cards_str = "; ".join(red_cards_list) if red_cards_list else "none"
 
             top_players = t_ev[t_ev['player'].notna()]['player'].value_counts().head(3)
             top_players_str = ", ".join([f"{name} ({cnt})" for name, cnt in top_players.items()]) if not top_players.empty else "none"
@@ -445,6 +684,7 @@ with tab6:
                 f"- Passes: {len(t_passes)} (accuracy: {acc_pct:.1f}%, final-third passes: {final_third_passes})",
                 f"- Pass zones (width): left {left_pct:.0f}% / center {mid_pct:.0f}% / right {right_pct:.0f}%",
                 f"- Pressing and defense: pressures {pressures}, interceptions {interceptions}, ball recoveries {recoveries}, duels {duels}, fouls {fouls}",
+                f"- Red cards: {red_cards_str}",
                 f"- Successful dribbles: {dribbles_won} / {len(dribbles)}",
                 f"- Most active players (event count): {top_players_str}",
                 f"- Key shots (goals or xG >= 0.15):{key_shots_str}",
@@ -478,6 +718,7 @@ Requirements for the insights:
 - Avoid obvious statements (do not merely repeat the final score or which team scored more goals).
 - Highlight concrete imbalances: chance quality (average xG per shot, gap between open-play xG and penalties), threat location (inside vs. outside the box), build-up channels (pitch flanks), and pressing/off-ball effectiveness.
 - Provide 4 to 5 concise, data-backed bullet points.
+- If any red cards occurred, account for the timing and the impact of playing with a numerical disadvantage/advantage on passing, pressing, and chance creation.
 
 Data:
 {raw_stats_text}
